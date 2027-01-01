@@ -14,15 +14,17 @@ class PDFServiceTest {
 
     @Test
     void servesPdfFromAssetsForAllowedFileName() throws Exception {
-        Resource pdf = mock(Resource.class);
-        when(resources.getResource("classpath:assets/CV_Jaquiery_Cesar.pdf")).thenReturn(pdf);
-        when(pdf.exists()).thenReturn(true);
-        when(pdf.getFilename()).thenReturn("CV_Jaquiery_Cesar.pdf");
+        for (String fileName : new String[] {"CV_Jaquiery_Cesar.pdf", "Diplom-Wirtschaftsinformatik_Jaquiery-Cesar.pdf"}) {
+            Resource pdf = mock(Resource.class);
+            when(resources.getResource("classpath:assets/" + fileName)).thenReturn(pdf);
+            when(pdf.exists()).thenReturn(true);
+            when(pdf.getFilename()).thenReturn(fileName);
 
-        var response = service.downloadPDF("CV_Jaquiery_Cesar.pdf");
+            var response = service.downloadPDF(fileName);
 
-        assertEquals(HttpStatus.OK, response.getStatusCode());
-        assertSame(pdf, response.getBody());
+            assertEquals(HttpStatus.OK, response.getStatusCode());
+            assertSame(pdf, response.getBody());
+        }
     }
 
     @Test
