@@ -10,6 +10,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import java.net.MalformedURLException;
+import java.util.regex.Pattern;
 
 /**
  * Service class for managing PDF file downloads. Utilizes Spring's ResourceLoader
@@ -18,6 +19,7 @@ import java.net.MalformedURLException;
 @Service
 public class PDFService {
     private static final Logger logger = LogManager.getLogger(PDFService.class);
+    private static final Pattern PDF_FILE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*\\.pdf");
 
     private final ResourceLoader resourceLoader;
 
@@ -28,6 +30,9 @@ public class PDFService {
 
 
     public ResponseEntity<Resource> downloadPDF(String fileName) throws MalformedURLException {
+        if (fileName == null || !PDF_FILE_NAME.matcher(fileName).matches()) {
+            return ResponseEntity.badRequest().build();
+        }
         Resource pdfFile = resourceLoader.getResource("classpath:assets/" + fileName);
         if(!pdfFile.exists()){
             String errorMessage = "File not found: " + fileName;

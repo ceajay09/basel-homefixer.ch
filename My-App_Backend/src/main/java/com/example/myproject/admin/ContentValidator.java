@@ -51,7 +51,7 @@ public final class ContentValidator {
         for(String body:c.description.values()) {
             Matcher refs=inline.matcher(body);while(refs.find())AdminProblem.require(references.contains(refs.group(1)),"undeclared_markdown_media");
             if(publish && "blog".equals(type)) {
-                Matcher images=Pattern.compile("!\\[([^\\]]*)\\]\\(([^\\s)]+)(?:\\s+\"[^\"]*\")?\\)").matcher(body);
+                Matcher images=Pattern.compile("!\\[([^\\]]*+)\\]\\(([^\\s)]++)(?:\\s+\"[^\"]*+\")?\\)").matcher(body);
                 while(images.find())AdminProblem.require(!images.group(1).isBlank() && inline.matcher(images.group(2)).matches(),"invalid_markdown_image");
             }
         }
