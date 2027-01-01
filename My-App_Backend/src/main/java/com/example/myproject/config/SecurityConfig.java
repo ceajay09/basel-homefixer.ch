@@ -6,6 +6,7 @@ import com.example.myproject.content.ContentConfiguration;
 import com.example.myproject.repository.AccountRepository;
 import com.example.myproject.service.TokenService;
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.http.HttpServletRequest;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.*;
 import org.springframework.http.HttpMethod;
@@ -29,7 +30,7 @@ public class SecurityConfig {
             ObjectProvider<AccountRepository> repositories) throws Exception {
         return http
             // Authentication is exclusively an explicit Authorization header, not a browser cookie or Basic auth.
-            .csrf(csrf -> csrf.disable())
+            .csrf(csrf -> csrf.requireCsrfProtectionMatcher(SecurityConfig::requiresCsrf))
             .cors(withDefaults())
             .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
             .formLogin(form -> form.disable())
@@ -59,6 +60,21 @@ public class SecurityConfig {
                 .anyRequest().authenticated())
             .build();
     }
+
+    private static boolean requiresCsrf(HttpServletRequest request) {
+        String method = request.getMethod();
+        if (HttpMethod.GET.matches(method) || HttpMethod.HEAD.matches(method)
+                || HttpMethod.OPTIONS.matches(method) || HttpMethod.TRACE.matches(method)) {
+            return false;
+        }
+        String path = request.getRequestURI().substring(request.getContextPath().length());
+        if (path.equals("/api") || path.startsWith("/api/")) {
+            return false;
+        }
+        String authorization = request.getHeader("Authorization");
+        return authorization == null || !authorization.startsWith("Bearer ");
+    }
+
     @Bean
     CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration legacy = new CorsConfiguration();

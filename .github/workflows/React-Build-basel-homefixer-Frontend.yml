@@ -23,6 +23,8 @@ jobs:
 
   build-react:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
         node-version: [22.x]
@@ -64,6 +66,8 @@ jobs:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build-react
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
 
       
