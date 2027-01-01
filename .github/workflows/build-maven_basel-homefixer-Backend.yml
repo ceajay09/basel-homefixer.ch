@@ -133,7 +133,6 @@ jobs:
   push-to-aws:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build-jar
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
