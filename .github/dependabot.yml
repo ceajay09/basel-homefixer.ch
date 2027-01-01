@@ -11,47 +11,65 @@ updates:
     registries:
       - github-maven
     schedule:
-      interval: "daily"
+      interval: "weekly"
     open-pull-requests-limit: 10
-    groups:
-      spring:
-        patterns:
-          - "org.springframework.boot:*"
-          - "org.springframework.security:*"
-      tomcat:
-        patterns:
-          - "org.apache.tomcat*:*"
-          - "org.apache.tomcat.embed:*"
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
   - package-ecosystem: "npm"
     directory: "/My-App_Frontend"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 10
-    groups:
-      react:
-        patterns:
-          - "react"
-          - "react-dom"
-          - "@types/react"
-          - "@types/react-dom"
-      vite:
-        patterns:
-          - "vite"
-          - "@vitejs/*"
-          - "vite-*"
-      vitest:
-        patterns:
-          - "vitest"
-          - "@vitest/*"
-          - "vite-node"
-      typescript-eslint:
-        patterns:
-          - "typescript"
-          - "typescript-eslint"
-          - "@typescript-eslint/*"
-          - "@eslint/*"
-          - "eslint"
-      mui:
-        patterns:
-          - "@mui/*"
-          - "@emotion/*"
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+  - package-ecosystem: docker
+    directory: "/"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+  - package-ecosystem: docker
+    directory: "/My-App_Backend"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+  - package-ecosystem: docker
+    directory: "/My-App_Frontend"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+  - package-ecosystem: docker
+    directory: "/deploy/nas"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
+  - package-ecosystem: github-actions
+    directory: "/"
+    schedule:
+      interval: weekly
+    allow:
+      - dependency-type: all
+        update-types:
+          - "version-update:semver-patch"
+          - "version-update:semver-minor"
