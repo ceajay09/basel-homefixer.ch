@@ -14,7 +14,7 @@
 	<name>my-app</name>
 	<description>Demo project for Spring Boot</description>
 	<properties>
-		<jackson.version>2.22.4</jackson.version>
+		<jackson.version>2.23.1</jackson.version>
 	</properties>
 	<dependencyManagement>
 		<dependencies>
