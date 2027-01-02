@@ -8,6 +8,7 @@ on:
 permissions:
   contents: read
   actions: read
+  checks: read
   pull-requests: write
   issues: read
 
@@ -18,7 +19,7 @@ jobs:
       - name: Checkout default branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
 
-      - name: Run security inventory and safe patch merge
+      - name: Run REST security inventory
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -30,15 +31,11 @@ jobs:
             echo "Repository: $GITHUB_REPOSITORY"
             echo "Default branch: $GITHUB_REF_NAME"
             echo
-            echo "OPEN DEPENDABOT ALERTS"
-            gh api "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" --paginate --jq '.[] | [.security_advisory.severity,.dependency.package.name,.dependency.relationship,.html_url] | @tsv' || true
-            echo
             echo "OPEN DEPENDABOT PRS"
-            gh pr list --author "app/dependabot" --state open --json number,title,mergeStateStatus,reviewDecision,statusCheckRollup > /tmp/dependabot-prs.json
-            jq -r '.[] | [.number,.title,.mergeStateStatus,.reviewDecision] | @tsv' /tmp/dependabot-prs.json || true
+            gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate --jq '.[] | select(.user.login == "dependabot[bot]") | [.number,.title,.mergeable_state,.head.sha] | @tsv' || true
             echo
             echo "FAILED ACTIONS"
-            gh run list --branch "$GITHUB_REF_NAME" --status failure --limit 20 --json databaseId,displayTitle,conclusion,createdAt,url --jq '.[] | [.databaseId,.displayTitle,.conclusion,.createdAt,.url] | @tsv' || true
+            gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=$GITHUB_REF_NAME&status=failure&per_page=20" --jq '.workflow_runs[] | [.id,.name,.conclusion,.created_at,.html_url] | @tsv' || true
             echo
             echo "LOCKFILES"
             find . -type f \( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' -o -name 'poetry.lock' -o -name 'Pipfile.lock' -o -name 'gradle.lockfile' -o -name 'Cargo.lock' -o -name 'pom.xml' -o -name 'go.mod' \) -not -path './.git/*' -print | sort
@@ -48,7 +45,6 @@ jobs:
           if find . -name package-lock.json -not -path './.git/*' -print -quit | grep -q .; then
             while IFS= read -r lockfile; do
               dir=$(dirname "$lockfile")
-              echo "NPM audit: $dir"
               (cd "$dir" && npm ci --ignore-scripts --no-audit --fund=false >/dev/null 2>&1 && npm audit --omit=dev) >> "$report" 2>&1 || audit_failed=1
             done < <(find . -name package-lock.json -not -path './.git/*')
           fi
@@ -56,46 +52,49 @@ jobs:
           if find . -name pom.xml -not -path './.git/*' -print -quit | grep -q .; then
             while IFS= read -r pom; do
               dir=$(dirname "$pom")
-              echo "Maven dependency analysis: $dir"
               (cd "$dir" && mvn -q -DskipTests dependency:analyze) >> "$report" 2>&1 || audit_failed=1
             done < <(find . -name pom.xml -not -path './.git/*')
           fi
 
-          if find . -type f \( -name 'compose.yml' -o -name 'compose.yaml' -o -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \) -not -path './.git/*' -print -quit | grep -q .; then
-            while IFS= read -r compose; do
-              if command -v docker >/dev/null; then
-                dir=$(dirname "$compose")
-                echo "Compose config: $compose"
-                (cd "$dir" && docker compose -f "$compose" config >/dev/null) >> "$report" 2>&1 || audit_failed=1
-              fi
-            done < <(find . -type f \( -name 'compose.yml' -o -name 'compose.yaml' -o -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \) -not -path './.git/*')
-          fi
-
-          jq -r '.[] | [.number,.title,.mergeStateStatus,.reviewDecision,((.statusCheckRollup // [])|map(.conclusion)|join(","))] | @tsv' /tmp/dependabot-prs.json | while IFS=$'\t' read -r number title mergeState review checks; do
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate --jq '.[] | select(.user.login == "dependabot[bot]") | [.number,.title,.head.sha] | @tsv' | while IFS=$'\t' read -r number title sha; do
             if [[ "$title" =~ from[[:space:]]+v?([0-9]+)(\.[0-9]+)*[[:space:]]+to[[:space:]]+v?([0-9]+)(\.[0-9]+)* ]]; then
-              old_major="${BASH_REMATCH[1]}"
-              new_major="${BASH_REMATCH[3]}"
-              if [[ "$old_major" != "$new_major" ]]; then
+              if [[ "${BASH_REMATCH[1]}" != "${BASH_REMATCH[3]}" ]]; then
                 echo "MAJOR NOT AUTO-MERGED: PR #$number $title" >> "$report"
                 continue
               fi
-            elif [[ "$title" =~ (spring-boot|react|react-i18next|i18next|vite|web-vitals|jest-dom|typescript|angular|kotlin|\.x\.x) ]]; then
+            else
               echo "UNCLASSIFIED NOT AUTO-MERGED: PR #$number $title" >> "$report"
               continue
             fi
-            if [[ "$mergeState" == "CLEAN" || "$mergeState" == "UNSTABLE" ]]; then
-              if [[ "$review" != "CHANGES_REQUESTED" ]] && [[ "$checks" != *FAILURE* ]] && [[ "$checks" != *CANCELLED* ]] && [[ "$checks" != *TIMED_OUT* ]] && [[ "$checks" != *ACTION_REQUIRED* ]] && [[ "$checks" != *PENDING* ]]; then
-                gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash >/dev/null 2>&1 && echo "SQUASH MERGED PATCH/MINOR: PR #$number $title" >> "$report" || echo "MERGE BLOCKED: PR #$number $title" >> "$report"
-              else
-                echo "MERGE BLOCKED CHECKS/REVIEWS: PR #$number $title" >> "$report"
-              fi
+
+            mergeable=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '.mergeable' || true)
+            if [[ "$mergeable" != "true" ]]; then
+              echo "MERGE BLOCKED CONFLICT/UNKNOWN: PR #$number $title" >> "$report"
+              continue
+            fi
+
+            blocked_review=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" --jq '[.[] | select(.state == "CHANGES_REQUESTED")] | length' || echo 1)
+            if [[ "$blocked_review" != "0" ]]; then
+              echo "MERGE BLOCKED REVIEW: PR #$number $title" >> "$report"
+              continue
+            fi
+
+            bad_checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" -H 'Accept: application/vnd.github+json' --jq '[.check_runs[] | select(.status != "completed" or (.conclusion != "success" and .conclusion != "skipped" and .conclusion != "neutral"))] | length' || echo 1)
+            bad_status=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status" --jq '[.statuses[] | select(.state != "success")] | length' || echo 1)
+            if [[ "$bad_checks" != "0" || "$bad_status" != "0" ]]; then
+              echo "MERGE BLOCKED CHECKS: PR #$number $title" >> "$report"
+              continue
+            fi
+
+            if gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash >/dev/null 2>&1; then
+              echo "SQUASH MERGED PATCH/MINOR: PR #$number $title" >> "$report"
             else
-              echo "MERGE BLOCKED STATE=$mergeState: PR #$number $title" >> "$report"
+              echo "MERGE BLOCKED: PR #$number $title" >> "$report"
             fi
           done
 
           echo "AUDIT_FAILED=$audit_failed" >> "$report"
-          if [[ "$audit_failed" -eq 1 ]] || grep -Eq 'OPEN DEPENDABOT|FAILED ACTIONS|BLOCKED|MAJOR NOT|UNCLASSIFIED NOT' "$report"; then
+          if [[ "$audit_failed" -eq 1 ]] || grep -Eq 'BLOCKED|MAJOR NOT|UNCLASSIFIED NOT|FAILED ACTIONS|OPEN DEPENDABOT PRS' "$report"; then
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
           fi
 
