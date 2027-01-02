@@ -10,7 +10,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import java.net.MalformedURLException;
-import java.util.regex.Pattern;
 
 /**
  * Service class for managing PDF file downloads. Utilizes Spring's ResourceLoader
@@ -19,7 +18,6 @@ import java.util.regex.Pattern;
 @Service
 public class PDFService {
     private static final Logger logger = LogManager.getLogger(PDFService.class);
-    private static final Pattern PDF_FILE_NAME = Pattern.compile("[A-Za-z0-9][A-Za-z0-9._-]*\\.pdf");
 
     private final ResourceLoader resourceLoader;
 
@@ -30,20 +28,31 @@ public class PDFService {
 
 
     public ResponseEntity<Resource> downloadPDF(String fileName) throws MalformedURLException {
-        if (fileName == null || !PDF_FILE_NAME.matcher(fileName).matches()) {
+        String assetName = assetNameFor(fileName);
+        if (assetName == null) {
             return ResponseEntity.badRequest().build();
         }
-        Resource pdfFile = resourceLoader.getResource("classpath:assets/" + fileName);
+        Resource pdfFile = resourceLoader.getResource("classpath:assets/" + assetName);
         if(!pdfFile.exists()){
-            String errorMessage = "File not found: " + fileName;
+            String errorMessage = "File not found: " + assetName;
             logger.info(errorMessage);
             return ResponseEntity.notFound().build();
         }
-        logger.info("Download: " + fileName);
+        logger.info("Download: " + assetName);
                return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + pdfFile.getFilename() + "\"")
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(pdfFile);
     }
 
+    private static String assetNameFor(String fileName) {
+        if (fileName == null) {
+            return null;
+        }
+        return switch (fileName) {
+            case "CV_Jaquiery_Cesar.pdf" -> "CV_Jaquiery_Cesar.pdf";
+            case "Diplom-Wirtschaftsinformatik_Jaquiery-Cesar.pdf" -> "Diplom-Wirtschaftsinformatik_Jaquiery-Cesar.pdf";
+            default -> null;
+        };
+    }
 }
