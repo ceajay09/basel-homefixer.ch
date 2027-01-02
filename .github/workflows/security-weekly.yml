@@ -14,10 +14,13 @@ permissions:
 
 jobs:
   security-review:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout default branch only
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+        with:
+          ref: main
 
       - name: Inventory alerts, PRs, failed Actions, and audits
         env:
