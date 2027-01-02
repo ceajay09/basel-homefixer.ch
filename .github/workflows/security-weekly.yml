@@ -1,0 +1,107 @@
+name: Weekly security review
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+  pull-requests: write
+  issues: read
+
+jobs:
+  security-review:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
+
+      - name: Run security inventory and safe patch merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="security-review-$(date -u +%F).txt"
+          {
+            echo "Security review $(date -u +%FT%TZ)"
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Default branch: $GITHUB_REF_NAME"
+            echo
+            echo "OPEN DEPENDABOT ALERTS"
+            gh api "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" --paginate --jq '.[] | [.security_advisory.severity,.dependency.package.name,.dependency.relationship,.html_url] | @tsv' || true
+            echo
+            echo "OPEN DEPENDABOT PRS"
+            gh pr list --author "app/dependabot" --state open --json number,title,mergeStateStatus,reviewDecision,statusCheckRollup > /tmp/dependabot-prs.json
+            jq -r '.[] | [.number,.title,.mergeStateStatus,.reviewDecision] | @tsv' /tmp/dependabot-prs.json || true
+            echo
+            echo "FAILED ACTIONS"
+            gh run list --branch "$GITHUB_REF_NAME" --status failure --limit 20 --json databaseId,displayTitle,conclusion,createdAt,url --jq '.[] | [.databaseId,.displayTitle,.conclusion,.createdAt,.url] | @tsv' || true
+            echo
+            echo "LOCKFILES"
+            find . -type f \( -name 'package-lock.json' -o -name 'pnpm-lock.yaml' -o -name 'yarn.lock' -o -name 'poetry.lock' -o -name 'Pipfile.lock' -o -name 'gradle.lockfile' -o -name 'Cargo.lock' -o -name 'pom.xml' -o -name 'go.mod' \) -not -path './.git/*' -print | sort
+          } > "$report"
+
+          audit_failed=0
+          if find . -name package-lock.json -not -path './.git/*' -print -quit | grep -q .; then
+            while IFS= read -r lockfile; do
+              dir=$(dirname "$lockfile")
+              echo "NPM audit: $dir"
+              (cd "$dir" && npm ci --ignore-scripts --no-audit --fund=false >/dev/null 2>&1 && npm audit --omit=dev) >> "$report" 2>&1 || audit_failed=1
+            done < <(find . -name package-lock.json -not -path './.git/*')
+          fi
+
+          if find . -name pom.xml -not -path './.git/*' -print -quit | grep -q .; then
+            while IFS= read -r pom; do
+              dir=$(dirname "$pom")
+              echo "Maven dependency analysis: $dir"
+              (cd "$dir" && mvn -q -DskipTests dependency:analyze) >> "$report" 2>&1 || audit_failed=1
+            done < <(find . -name pom.xml -not -path './.git/*')
+          fi
+
+          if find . -type f \( -name 'compose.yml' -o -name 'compose.yaml' -o -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \) -not -path './.git/*' -print -quit | grep -q .; then
+            while IFS= read -r compose; do
+              if command -v docker >/dev/null; then
+                dir=$(dirname "$compose")
+                echo "Compose config: $compose"
+                (cd "$dir" && docker compose -f "$compose" config >/dev/null) >> "$report" 2>&1 || audit_failed=1
+              fi
+            done < <(find . -type f \( -name 'compose.yml' -o -name 'compose.yaml' -o -name 'docker-compose.yml' -o -name 'docker-compose.yaml' \) -not -path './.git/*')
+          fi
+
+          jq -r '.[] | [.number,.title,.mergeStateStatus,.reviewDecision,((.statusCheckRollup // [])|map(.conclusion)|join(","))] | @tsv' /tmp/dependabot-prs.json | while IFS=$'\t' read -r number title mergeState review checks; do
+            if [[ "$title" =~ from[[:space:]]+v?([0-9]+)(\.[0-9]+)*[[:space:]]+to[[:space:]]+v?([0-9]+)(\.[0-9]+)* ]]; then
+              old_major="${BASH_REMATCH[1]}"
+              new_major="${BASH_REMATCH[3]}"
+              if [[ "$old_major" != "$new_major" ]]; then
+                echo "MAJOR NOT AUTO-MERGED: PR #$number $title" >> "$report"
+                continue
+              fi
+            elif [[ "$title" =~ (spring-boot|react|react-i18next|i18next|vite|web-vitals|jest-dom|typescript|angular|kotlin|\.x\.x) ]]; then
+              echo "UNCLASSIFIED NOT AUTO-MERGED: PR #$number $title" >> "$report"
+              continue
+            fi
+            if [[ "$mergeState" == "CLEAN" || "$mergeState" == "UNSTABLE" ]]; then
+              if [[ "$review" != "CHANGES_REQUESTED" ]] && [[ "$checks" != *FAILURE* ]] && [[ "$checks" != *CANCELLED* ]] && [[ "$checks" != *TIMED_OUT* ]] && [[ "$checks" != *ACTION_REQUIRED* ]] && [[ "$checks" != *PENDING* ]]; then
+                gh pr merge "$number" --repo "$GITHUB_REPOSITORY" --squash >/dev/null 2>&1 && echo "SQUASH MERGED PATCH/MINOR: PR #$number $title" >> "$report" || echo "MERGE BLOCKED: PR #$number $title" >> "$report"
+              else
+                echo "MERGE BLOCKED CHECKS/REVIEWS: PR #$number $title" >> "$report"
+              fi
+            else
+              echo "MERGE BLOCKED STATE=$mergeState: PR #$number $title" >> "$report"
+            fi
+          done
+
+          echo "AUDIT_FAILED=$audit_failed" >> "$report"
+          if [[ "$audit_failed" -eq 1 ]] || grep -Eq 'OPEN DEPENDABOT|FAILED ACTIONS|BLOCKED|MAJOR NOT|UNCLASSIFIED NOT' "$report"; then
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload dated report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: security-review-${{ github.run_id }}
+          path: security-review-*.txt
+          if-no-files-found: error
