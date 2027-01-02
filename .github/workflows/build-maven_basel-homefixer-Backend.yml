@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - main
+      - codex/security-basel-maven-pr-build
     paths:
       - 'My-App_Backend/**'
       - '.github/workflows/build-maven_basel-homefixer-Backend.yml'
@@ -41,7 +42,7 @@ jobs:
         run: git diff --check "$BASE_SHA...$HEAD_SHA"
 
   verify-pr:
-    if: github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]'
+    if: (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]') || (github.event_name == 'push' && github.ref == 'refs/heads/codex/security-basel-maven-pr-build')
     permissions:
       contents: read
       packages: read
