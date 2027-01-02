@@ -41,6 +41,7 @@ class AuthenticationHttpTest {
     static class Configuration {}
     @RestController static class Probe {
         @GetMapping("/api/admin/test-only-probe") Map<String,String> probe(){return Map.of("access","admin");}
+        @PostMapping("/actuator/csrf-test-only-probe") Map<String,String> csrfProbe(){return Map.of("access","admin");}
     }
     @LocalServerPort int port;
     @Autowired ObjectMapper json;@Autowired TokenService tokens;@Autowired ContactProperties contact;
@@ -74,6 +75,12 @@ class AuthenticationHttpTest {
         var old=new TokenService(new AuthSettings(TokenServiceTest.SECRET,900,false),java.time.Clock.fixed(Instant.now().minusSeconds(1800),java.time.ZoneOffset.UTC));
         assertEquals(401,request("GET","/api/admin/test-only-probe",null,old.issue(admin).token()).statusCode());
         assertEquals(401,request("GET","/api/admin/test-only-probe",null,null,"Authorization","Basic dXNlcjpwYXNz").statusCode());
+    }
+    @Test void csrfProtectsUnsafeNonApiRequestsWithoutBreakingBearerApiRequests() throws Exception {
+        String token=tokens.issue(admin).token();
+        assertEquals(403,request("POST","/actuator/csrf-test-only-probe",null,null).statusCode());
+        assertEquals(200,request("POST","/actuator/csrf-test-only-probe",null,token).statusCode());
+        assertEquals(200,request("POST","/api/logout",null,token).statusCode());
     }
     @Test void ordinaryUserCannotBecomeAdminUsingSignedRoleClaimsOrRegistrationInput() throws Exception {
         String userToken=tokens.issue(user).token();assertEquals(403,request("GET","/api/admin/test-only-probe",null,userToken).statusCode());

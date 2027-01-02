@@ -28,17 +28,31 @@ public class PDFService {
 
 
     public ResponseEntity<Resource> downloadPDF(String fileName) throws MalformedURLException {
-        Resource pdfFile = resourceLoader.getResource("classpath:assets/" + fileName);
+        String assetName = assetNameFor(fileName);
+        if (assetName == null) {
+            return ResponseEntity.badRequest().build();
+        }
+        Resource pdfFile = resourceLoader.getResource("classpath:assets/" + assetName);
         if(!pdfFile.exists()){
-            String errorMessage = "File not found: " + fileName;
+            String errorMessage = "File not found: " + assetName;
             logger.info(errorMessage);
             return ResponseEntity.notFound().build();
         }
-        logger.info("Download: " + fileName);
+        logger.info("Download: " + assetName);
                return ResponseEntity.ok()
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + pdfFile.getFilename() + "\"")
                 .contentType(MediaType.APPLICATION_PDF)
                 .body(pdfFile);
     }
 
+    private static String assetNameFor(String fileName) {
+        if (fileName == null) {
+            return null;
+        }
+        return switch (fileName) {
+            case "CV_Jaquiery_Cesar.pdf" -> "CV_Jaquiery_Cesar.pdf";
+            case "Diplom-Wirtschaftsinformatik_Jaquiery-Cesar.pdf" -> "Diplom-Wirtschaftsinformatik_Jaquiery-Cesar.pdf";
+            default -> null;
+        };
+    }
 }
