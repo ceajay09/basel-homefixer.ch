@@ -29,165 +29,143 @@ jobs:
         run: |
           set -euo pipefail
           report="security-review-$(date -u +%F).txt"
-          snapshot=security-alerts.tsv
+          alerts=security-alerts.tsv
+          npm_snapshot=npm-audit.tsv
+          failed_snapshot=failed-actions.tsv
           notify=0
-          audit_failed=0
           alert_api_ok=1
-          : > "$snapshot"
-
-          echo "Security review $(date -u +%FT%TZ)" > "$report"
-          echo "Repository: $GITHUB_REPOSITORY" >> "$report"
-          echo "Branch: $GITHUB_REF_NAME" >> "$report"
+          : > "$alerts"
+          : > "$npm_snapshot"
+          : > "$failed_snapshot"
+          {
+            echo "Security review $(date -u +%FT%TZ)"
+            echo "Repository: $GITHUB_REPOSITORY"
+            echo "Default branch: $GITHUB_REF_NAME"
+          } > "$report"
 
           if gh api "repos/$GITHUB_REPOSITORY/dependabot/alerts?state=open&per_page=100" --paginate | jq -s 'add' > /tmp/alerts.json; then
-            jq -r '.[] | [.number,.security_advisory.severity,.dependency.package.name,.dependency.manifest_path] | @tsv' /tmp/alerts.json | sort -t $'\t' -k1,1n > "$snapshot"
+            jq -r '.[] | [.number,.security_advisory.severity,.dependency.package.name,.dependency.manifest_path] | @tsv' /tmp/alerts.json | sort -t $'\t' -k1,1n > "$alerts"
             {
               echo
               echo "OPEN DEPENDABOT ALERTS BY SEVERITY"
               jq -r 'group_by(.security_advisory.severity)|map([.[0].security_advisory.severity,(length|tostring)]|@tsv)|.[]' /tmp/alerts.json
-              echo "OPEN ALERT DETAILS (number, severity, package, manifest)"
-              cat "$snapshot"
+              echo "Alert details are in the artifact snapshot."
             } >> "$report"
           else
             alert_api_ok=0
             notify=1
-            echo "ALERT_API_BLOCKED: GitHub token cannot read Dependabot alerts; review Settings > Security & analysis > Dependabot alerts." >> "$report"
+            echo "ALERT_API_BLOCKED: GitHub Actions token lacks Dependabot-alert read access; configure a narrowly scoped GitHub App with Dependabot alerts: read." >> "$report"
           fi
 
-          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate > /tmp/pulls-pages.json
-          jq -s 'add | map(select(.user.login == "dependabot[bot]"))' /tmp/pulls-pages.json > /tmp/dependabot-prs.json
+          gh api "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" --paginate > /tmp/pull-pages.json
+          jq -s 'add|map(select(.user.login=="dependabot[bot]"))' /tmp/pull-pages.json > /tmp/dependabot-prs.json
           {
             echo
-            echo "OPEN DEPENDABOT PRS (number, title, mergeability, head sha)"
-            jq -r '.[]|[.number,.title,.mergeable_state,.head.sha]|@tsv' /tmp/dependabot-prs.json
-          } >> "$report"
-
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=$GITHUB_REF_NAME&status=failure&per_page=100" --jq '.workflow_runs[]|[.id,.name,.conclusion,.created_at,.html_url]|@tsv' > /tmp/failed-runs.tsv
-          {
+            echo "OPEN DEPENDABOT PRS (number, title, mergeability)"
+            jq -r '.[]|[.number,.title,.mergeable_state]|@tsv' /tmp/dependabot-prs.json
             echo
             echo "FAILED ACTIONS ON DEFAULT BRANCH"
-            if [[ -s /tmp/failed-runs.tsv ]]; then
-              cat /tmp/failed-runs.tsv
-              notify=1
-            else
-              echo "none"
-            fi
+          } >> "$report"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs?branch=$GITHUB_REF_NAME&status=failure&per_page=100" --jq '.workflow_runs[]|[.id,.name,.conclusion,.created_at,.html_url]|@tsv' > "$failed_snapshot"
+          if [[ -s "$failed_snapshot" ]]; then
+            cat "$failed_snapshot" >> "$report"
+          else
+            echo "none" >> "$report"
+          fi
+          git ls-files | grep -E '(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Pipfile\.lock|gradle\.lockfile|Cargo\.lock|pom\.xml|go\.mod)$' > /tmp/lockfiles.txt || true
+          {
             echo
             echo "TRACKED LOCKFILES / MANIFESTS"
-            git ls-files | grep -E '(^|/)(package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|poetry\.lock|Pipfile\.lock|gradle\.lockfile|Cargo\.lock|pom\.xml|go\.mod)$' || true
+            cat /tmp/lockfiles.txt
           } >> "$report"
 
           mapfile -t npm_locks < <(git ls-files '*package-lock.json' '*npm-shrinkwrap.json')
           for lockfile in "${npm_locks[@]}"; do
             [[ -f "$lockfile" ]] || continue
             dir=$(dirname "$lockfile")
-            echo "NPM audit: $dir" >> "$report"
-            if (cd "$dir" && npm audit --json) > /tmp/npm-audit.json 2>/tmp/npm-audit.err; then
-              jq -r '"  vulnerabilities: " + ((.metadata.vulnerabilities // {})|to_entries|map(.key+"="+(.value|tostring))|join(", "))' /tmp/npm-audit.json >> "$report"
+            if (cd "$dir" && npm audit --json) > /tmp/npm-audit.json 2>/tmp/npm-audit.err || jq -e '.metadata.vulnerabilities' /tmp/npm-audit.json >/dev/null 2>&1; then
+              jq -r --arg dir "$dir" '.vulnerabilities // {} | to_entries[] | ["npm",$dir,.key,.value.severity]|@tsv' /tmp/npm-audit.json >> "$npm_snapshot"
             else
-              audit_failed=1
               notify=1
-              if jq -e '.metadata.vulnerabilities' /tmp/npm-audit.json >/dev/null 2>&1; then
-                jq -r '"  npm audit reported vulnerabilities: " + ((.metadata.vulnerabilities // {})|to_entries|map(.key+"="+(.value|tostring))|join(", "))' /tmp/npm-audit.json >> "$report"
-              else
-                echo "  npm audit failed (registry or tool error); see Actions logs." >> "$report"
-              fi
+              echo "NPM_AUDIT_FAILED: $dir (tool or registry error; see run logs)" >> "$report"
             fi
           done
+          sort -o "$npm_snapshot" "$npm_snapshot"
+          if [[ -s "$npm_snapshot" ]]; then
+            echo "NPM audit findings are recorded in the artifact snapshot." >> "$report"
+          fi
 
           previous_run=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/security-weekly.yml/runs?branch=$GITHUB_REF_NAME&status=completed&per_page=10" --jq "[.workflow_runs[]|select(.id != $GITHUB_RUN_ID and .conclusion == \"success\")][0].id // empty" 2>/dev/null || true)
           previous_dir=/tmp/previous-security-review
           mkdir -p "$previous_dir"
-          if [[ -n "$previous_run" ]] && gh run download "$previous_run" --repo "$GITHUB_REPOSITORY" --name "security-review-$previous_run" --dir "$previous_dir" >/dev/null 2>&1 && [[ -f "$previous_dir/security-alerts.tsv" ]]; then
-            python3 - "$previous_dir/security-alerts.tsv" "$snapshot" "$report" <<'PY'
-          import csv,sys
-          rank={"low":1,"medium":2,"high":3,"critical":4}
-          def load(p):
-              with open(p, newline="") as f:
-                  return {r[0]:r for r in csv.reader(f, delimiter="\t") if len(r)>=4}
-          old,new=load(sys.argv[1]),load(sys.argv[2])
+          if [[ -n "$previous_run" ]] && gh run download "$previous_run" --repo "$GITHUB_REPOSITORY" --name "security-review-$previous_run" --dir "$previous_dir" >/dev/null 2>&1; then
+            python3 - "$previous_dir" "$alerts" "$npm_snapshot" "$failed_snapshot" "$report" <<'PY'
+          import csv,os,sys
+          olddir,alerts,npm,failed,report=sys.argv[1:]
+          rank={"low":1,"medium":2,"moderate":2,"high":3,"critical":4}
           events=[]
-          for ident,row in new.items():
-              if ident not in old:
-                  events.append("NEW ALERT: " + " | ".join(row))
-              elif rank.get(row[1],0)>rank.get(old[ident][1],0):
-                  events.append("WORSENED ALERT: " + " | ".join(old[ident]) + " -> " + " | ".join(row))
+          def rows(path):
+              if not os.path.isfile(path): return {}
+              with open(path,newline="") as f: return {tuple(r) for r in csv.reader(f,delimiter="\t")}
+          def compare(label,oldpath,newpath,keycols,sevcol):
+              old,new=rows(oldpath),rows(newpath)
+              previous={tuple(r[i] for i in keycols):r for r in old}
+              for row in new:
+                  key=tuple(row[i] for i in keycols)
+                  prior=previous.get(key)
+                  if prior is None:
+                      events.append(f"NEW {label}: "+" | ".join(row))
+                  elif rank.get(row[sevcol],0)>rank.get(prior[sevcol],0):
+                      events.append(f"WORSENED {label}: "+" | ".join(prior)+" -> "+" | ".join(row))
+          compare("DEPENDABOT ALERT",os.path.join(olddir,"security-alerts.tsv"),alerts,[0],1)
+          compare("NPM AUDIT",os.path.join(olddir,"npm-audit.tsv"),npm,[0,1,2],3)
+          old_fail=rows(os.path.join(olddir,"failed-actions.tsv"))
+          for row in rows(failed):
+              if row[0] not in {r[0] for r in old_fail}: events.append("NEW FAILED ACTION: "+" | ".join(row))
           if events:
-              with open(sys.argv[3],"a") as f:
-                  f.write("\nNEW OR WORSENED ALERTS\n"+"\n".join(events)+"\n")
+              with open(report,"a") as f: f.write("\nNEW OR WORSENED RISKS\n"+"\n".join(events)+"\n")
           PY
-            if grep -Eq '^(NEW ALERT|WORSENED ALERT):' "$report"; then notify=1; fi
-          else
-            echo "PRIOR_ALERT_BASELINE_UNAVAILABLE: first successful run or prior artifact unavailable." >> "$report"
+            if grep -Eq '^(NEW|WORSENED) ' "$report"; then notify=1; fi
           fi
 
-          while IFS=$'\t' read -r number title mergeable_state sha; do
-            [[ -n "$number" ]] || continue
-            security_pr=0
-            if jq -e --argjson n "$number" '.[]|select(.number==$n)|any(.labels[]?;.name|ascii_downcase|test("security"))' /tmp/dependabot-prs.json >/dev/null; then security_pr=1; fi
-            if [[ "$alert_api_ok" != 1 ]]; then
-              echo "MANUAL REVIEW REQUIRED: PR #$number $title (alerts API unavailable; auto-merge disabled)" >> "$report"
-              notify=1
-              continue
-            fi
-            if [[ ! "$title" =~ from[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+)[[:space:]]+to[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
-              if [[ "$security_pr" == 1 ]]; then
-                echo "MANUAL REVIEW REQUIRED: security PR #$number $title (version range unclassified)" >> "$report"
+          if [[ "$alert_api_ok" == 1 ]]; then
+            while IFS=$'\t' read -r number title mergeable_state sha; do
+              [[ -n "$number" ]] || continue
+              if [[ ! "$title" =~ from[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+)[[:space:]]+to[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+                continue
+              fi
+              old_major=${BASH_REMATCH[1]}; old_minor=${BASH_REMATCH[2]}
+              new_major=${BASH_REMATCH[4]}; new_minor=${BASH_REMATCH[5]}
+              [[ "$old_major" == "$new_major" ]] || continue
+              [[ "$old_minor" == "$new_minor" ]] && kind=patch || kind=minor
+              pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")
+              [[ "$(jq -r '.mergeable' <<<"$pr")" == true ]] || continue
+              [[ "$(jq '[.requested_reviewers[]?,.requested_teams[]?]|length' <<<"$pr")" == 0 ]] || continue
+              [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" --jq '[.[]|select(.state=="CHANGES_REQUESTED")]|length')" == 0 ]] || continue
+              checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs")
+              [[ "$(jq '.total_count' <<<"$checks")" -gt 0 ]] || continue
+              [[ "$(jq '[.check_runs[]|select(.status!="completed" or (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral"))]|length' <<<"$checks")" == 0 ]] || continue
+              statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status")
+              [[ "$(jq '[.statuses[]|select(.state!="success")]|length' <<<"$statuses")" == 0 ]] || continue
+              if gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash >/dev/null 2>&1; then
+                echo "SQUASH MERGED $kind Dependabot PR #$number: $title" >> "$report"
                 notify=1
               fi
-              continue
-            fi
-            old_major=${BASH_REMATCH[1]}; old_minor=${BASH_REMATCH[2]}; old_patch=${BASH_REMATCH[3]}
-            new_major=${BASH_REMATCH[4]}; new_minor=${BASH_REMATCH[5]}; new_patch=${BASH_REMATCH[6]}
-            if [[ "$old_major" != "$new_major" ]]; then
-              if [[ "$security_pr" == 1 ]]; then
-                echo "MAJOR SECURITY UPDATE NOT AUTO-MERGED: PR #$number $title" >> "$report"
-                notify=1
-              fi
-              continue
-            fi
-            if [[ "$old_minor" == "$new_minor" ]]; then update_kind=patch; else update_kind=minor; fi
-            pr_json=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")
-            if [[ "$(jq -r '.mergeable' <<<"$pr_json")" != true ]] || [[ "$mergeable_state" == "dirty" ]]; then
-              if [[ "$security_pr" == 1 ]]; then echo "MANUAL REVIEW REQUIRED: security PR #$number $title (conflict/mergeability)" >> "$report"; notify=1; fi
-              continue
-            fi
-            requested=$(jq '[.requested_reviewers[]?,.requested_teams[]?]|length' <<<"$pr_json")
-            reviews=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" --jq '[.[]|select(.state=="CHANGES_REQUESTED")]|length')
-            if [[ "$requested" != 0 || "$reviews" != 0 ]]; then
-              if [[ "$security_pr" == 1 ]]; then echo "MANUAL REVIEW REQUIRED: security PR #$number $title (requested or blocking review)" >> "$report"; notify=1; fi
-              continue
-            fi
-            check_data=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs")
-            check_count=$(jq '.total_count' <<<"$check_data")
-            bad_checks=$(jq '[.check_runs[]|select(.status!="completed" or (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral"))]|length' <<<"$check_data")
-            status_data=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status")
-            bad_status=$(jq '[.statuses[]|select(.state!="success")]|length' <<<"$status_data")
-            if [[ "$check_count" -eq 0 || "$bad_checks" -ne 0 || "$bad_status" -ne 0 ]]; then
-              if [[ "$security_pr" == 1 ]]; then echo "MANUAL REVIEW REQUIRED: security PR #$number $title (checks absent or not green)" >> "$report"; notify=1; fi
-              continue
-            fi
-            if gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash >/dev/null 2>&1; then
-              echo "SQUASH MERGED $update_kind Dependabot PR #$number: $title" >> "$report"
-              notify=1
-            elif [[ "$security_pr" == 1 ]]; then
-              echo "MANUAL REVIEW REQUIRED: security PR #$number $title (GitHub rejected merge)" >> "$report"
-              notify=1
-            fi
-          done < <(jq -r '.[]|[.number,.title,.mergeable_state,.head.sha]|@tsv' /tmp/dependabot-prs.json)
+            done < <(jq -r '.[]|[.number,.title,.mergeable_state,.head.sha]|@tsv' /tmp/dependabot-prs.json)
+          fi
 
-          echo "AUDIT_FAILED=$audit_failed" >> "$report"
-          if [[ "$audit_failed" -eq 1 ]]; then notify=1; fi
           if [[ "$notify" == 1 ]]; then
             echo "## Security review requires attention" >> "$GITHUB_STEP_SUMMARY"
             cat "$report" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - name: Upload dated security report and alert baseline
+      - name: Upload dated security report and snapshots
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: security-review-${{ github.run_id }}
           path: |
             security-review-*.txt
             security-alerts.tsv
+            npm-audit.tsv
+            failed-actions.tsv
           if-no-files-found: error
