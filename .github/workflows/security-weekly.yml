@@ -117,11 +117,15 @@ jobs:
                       events.append(f"NEW {label}: "+" | ".join(row))
                   elif rank.get(row[sevcol],0)>rank.get(prior[sevcol],0):
                       events.append(f"WORSENED {label}: "+" | ".join(prior)+" -> "+" | ".join(row))
-          compare("DEPENDABOT ALERT",os.path.join(olddir,"security-alerts.tsv"),alerts,[0],1)
-          compare("NPM AUDIT",os.path.join(olddir,"npm-audit.tsv"),npm,[0,1,2],3)
-          old_fail=rows(os.path.join(olddir,"failed-actions.tsv"))
-          for row in rows(failed):
-              if row[0] not in {r[0] for r in old_fail}: events.append("NEW FAILED ACTION: "+" | ".join(row))
+          alert_baseline=os.path.join(olddir,"security-alerts.tsv")
+          npm_baseline=os.path.join(olddir,"npm-audit.tsv")
+          failed_baseline=os.path.join(olddir,"failed-actions.tsv")
+          if os.path.isfile(alert_baseline): compare("DEPENDABOT ALERT",alert_baseline,alerts,[0],1)
+          if os.path.isfile(npm_baseline): compare("NPM AUDIT",npm_baseline,npm,[0,1,2],3)
+          if os.path.isfile(failed_baseline):
+              old_fail=rows(failed_baseline)
+              for row in rows(failed):
+                  if row[0] not in {r[0] for r in old_fail}: events.append("NEW FAILED ACTION: "+" | ".join(row))
           if events:
               with open(report,"a") as f: f.write("\nNEW OR WORSENED RISKS\n"+"\n".join(events)+"\n")
           PY
@@ -131,22 +135,38 @@ jobs:
           if [[ "$alert_api_ok" == 1 ]]; then
             while IFS=$'\t' read -r number title mergeable_state sha; do
               [[ -n "$number" ]] || continue
+              security_pr=$(jq -r --argjson n "$number" '[.[]|select(.number==$n)|.labels[]?.name|ascii_downcase|select(contains("security"))]|length>0' /tmp/dependabot-prs.json)
+              manual_security_review() {
+                if [[ "$security_pr" == true ]]; then
+                  echo "MANUAL REVIEW REQUIRED: security PR #$number $title ($1)" >> "$report"
+                  notify=1
+                fi
+              }
               if [[ ! "$title" =~ from[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+)[[:space:]]+to[[:space:]]+v?([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+                if [[ "$security_pr" == true ]]; then
+                  echo "MANUAL REVIEW REQUIRED: security PR #$number $title (version range unclassified)" >> "$report"
+                  notify=1
+                fi
                 continue
               fi
               old_major=${BASH_REMATCH[1]}; old_minor=${BASH_REMATCH[2]}
               new_major=${BASH_REMATCH[4]}; new_minor=${BASH_REMATCH[5]}
-              [[ "$old_major" == "$new_major" ]] || continue
+              if [[ "$old_major" != "$new_major" ]]; then
+                echo "MAJOR UPDATE NOT AUTO-MERGED: PR #$number $title" >> "$report"
+                manual_security_review "major security update"
+                continue
+              fi
               [[ "$old_minor" == "$new_minor" ]] && kind=patch || kind=minor
               pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number")
-              [[ "$(jq -r '.mergeable' <<<"$pr")" == true ]] || continue
-              [[ "$(jq '[.requested_reviewers[]?,.requested_teams[]?]|length' <<<"$pr")" == 0 ]] || continue
-              [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" --jq '[.[]|select(.state=="CHANGES_REQUESTED")]|length')" == 0 ]] || continue
+              if [[ "$(jq -r '.mergeable' <<<"$pr")" != true ]]; then manual_security_review "conflict or mergeability unknown"; continue; fi
+              if [[ "$(jq '[.requested_reviewers[]?,.requested_teams[]?]|length' <<<"$pr")" != 0 ]]; then manual_security_review "requested review pending"; continue; fi
+              if [[ "$(jq '(.comments // 0)+(.review_comments // 0)' <<<"$pr")" != 0 ]]; then manual_security_review "review comments require resolution"; continue; fi
+              if [[ "$(gh api "repos/$GITHUB_REPOSITORY/pulls/$number/reviews" --jq '[.[]|select(.state=="CHANGES_REQUESTED")]|length')" != 0 ]]; then manual_security_review "changes requested"; continue; fi
               checks=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs")
-              [[ "$(jq '.total_count' <<<"$checks")" -gt 0 ]] || continue
-              [[ "$(jq '[.check_runs[]|select(.status!="completed" or (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral"))]|length' <<<"$checks")" == 0 ]] || continue
+              if [[ "$(jq '.total_count' <<<"$checks")" -eq 0 ]]; then manual_security_review "checks missing"; continue; fi
+              if [[ "$(jq '[.check_runs[]|select(.status!="completed" or (.conclusion!="success" and .conclusion!="skipped" and .conclusion!="neutral"))]|length' <<<"$checks")" != 0 ]]; then manual_security_review "checks incomplete or failed"; continue; fi
               statuses=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status")
-              [[ "$(jq '[.statuses[]|select(.state!="success")]|length' <<<"$statuses")" == 0 ]] || continue
+              if [[ "$(jq '[.statuses[]|select(.state!="success")]|length' <<<"$statuses")" != 0 ]]; then manual_security_review "status checks incomplete or failed"; continue; fi
               if gh api --method PUT "repos/$GITHUB_REPOSITORY/pulls/$number/merge" -f merge_method=squash >/dev/null 2>&1; then
                 echo "SQUASH MERGED $kind Dependabot PR #$number: $title" >> "$report"
                 notify=1
