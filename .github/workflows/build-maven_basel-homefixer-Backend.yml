@@ -16,6 +16,7 @@ on:
   push:
     branches:
       - main
+      - codex/security-basel-maven-pr-build
     paths:
       - 'My-App_Backend/**'
       - '.github/workflows/build-maven_basel-homefixer-Backend.yml'
@@ -39,6 +40,54 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: git diff --check "$BASE_SHA...$HEAD_SHA"
+
+  verify-pr:
+    if: (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]') || (github.event_name == 'push' && github.ref == 'refs/heads/codex/security-basel-maven-pr-build')
+    permissions:
+      contents: read
+      packages: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up JDK 17
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          java-version: '17'
+          distribution: 'corretto'
+          cache: maven
+      - name: Configure Maven for GitHub Packages
+        run: |
+          mkdir -p ~/.m2
+          cat > ~/.m2/settings.xml <<'EOF'
+          <settings>
+            <servers>
+              <server>
+                <id>github</id>
+                <username>ceajay09</username>
+                <password>${env.GITHUB_TOKEN}</password>
+              </server>
+            </servers>
+            <profiles>
+              <profile>
+                <id>github-packages</id>
+                <repositories>
+                  <repository>
+                    <id>github</id>
+                    <url>https://maven.pkg.github.com/ceajay09/shared-backend-parent</url>
+                  </repository>
+                </repositories>
+              </profile>
+            </profiles>
+            <activeProfiles>
+              <activeProfile>github-packages</activeProfile>
+            </activeProfiles>
+          </settings>
+          EOF
+          chmod 600 ~/.m2/settings.xml
+      - name: Verify Backend with Maven
+        run: mvn -B verify --file My-App_Backend/pom.xml
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
   build-jar:
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
